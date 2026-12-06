@@ -9,6 +9,8 @@ from investigation_template import (
 )
 
 st.set_page_config(page_title="Seller Performance | Insight AI", page_icon="🏪", layout="wide")
+from nav import render_nav
+render_nav(group_open=True)
 page_header(
     "Seller Performance Investigation",
     "Seller scorecard · Fulfilment · Customer reviews · Freight",

@@ -215,6 +215,95 @@ def seller_facts(orders: pd.DataFrame, items: pd.DataFrame) -> dict:
     return _clean(f)
 
 
+# ------------------------------------------------- main dashboard facts (app.py)
+PAY_LABEL = {"credit_card": "credit card", "boleto": "boleto (bank slip)",
+             "debit_card": "debit card", "voucher": "voucher"}
+
+
+def _money(x: float) -> str:
+    """Same style as fmt_money() in app.py."""
+    if x >= 1e6:
+        return f"R$ {x / 1e6:,.2f}M"
+    if x >= 1e3:
+        return f"R$ {x / 1e3:,.1f}K"
+    return f"R$ {x:,.0f}"
+
+
+def dashboard_facts(orders: pd.DataFrame, items: pd.DataFrame) -> dict:
+    """Mirrors app.py at its default filters (delivered orders, full date range, all states)."""
+    df = orders[orders["order_status"] == "delivered"]
+    if df.empty:
+        return {}
+    f = {}
+    revenue, n_cust = df["items_value"].sum(), df["customer_unique_id"].nunique()
+    f.update(dash_orders=len(df), dash_customers=n_cust, dash_revenue_fmt=_money(revenue),
+             dash_aov=df["items_value"].mean(), dash_rev_per_customer=revenue / n_cust)
+
+    mo = df.groupby("purchase_month").agg(revenue=("items_value", "sum"), orders=("order_id", "count"))
+    top = mo["revenue"].idxmax()
+    f.update(rev_peak_month=pd.Timestamp(top).strftime("%B %Y"), rev_peak_fmt=_money(mo.loc[top, "revenue"]),
+             rev_peak_orders=int(mo.loc[top, "orders"]))
+
+    pay = df.groupby("main_payment_type")["payment_value"].sum().sort_values(ascending=False)
+    if pay.sum() > 0:
+        f["pay_top"] = ", ".join(f"{PAY_LABEL.get(k, k)} ({v / pay.sum() * 100:.0f}%)" for k, v in pay.head(3).items())
+    inst = df["max_installments"].dropna()
+    if len(inst):
+        f.update(inst_single_pct=(inst <= 1).mean() * 100, inst_6plus_pct=(inst >= 6).mean() * 100)
+
+    st_rev = df.groupby("customer_state")["items_value"].sum().sort_values(ascending=False)
+    f["dash_top_states_rev"] = ", ".join(f"{k} ({_money(v)}, {v / revenue * 100:.0f}%)" for k, v in st_rev.head(5).items())
+    city = df.groupby("customer_city")["items_value"].sum().nlargest(5)
+    f["dash_top_cities_rev"] = ", ".join(f"{str(k).title()} ({_money(v)})" for k, v in city.items())
+
+    wd, hr = df["purchase_weekday"].value_counts(), df["purchase_hour"].value_counts()
+    h = int(hr.idxmax())
+    f.update(buy_top_day=str(wd.idxmax()), buy_top_day_pct=wd.max() / wd.sum() * 100, buy_low_day=str(wd.idxmin()),
+             buy_top_hour=f"{h:02d}:00-{(h + 1) % 24:02d}:00")
+
+    it = items[items["order_id"].isin(df["order_id"])]
+    if not it.empty:
+        cat = it.groupby("category").agg(revenue=("price", "sum"), sold=("order_id", "count"),
+                                         rev=("review_score", lambda x: x.astype(float).mean())).reset_index()
+        nm = lambda c: str(c).replace("_", " ")
+        f["prod_top_revenue"] = ", ".join(f"{nm(r.category)} ({_money(r.revenue)})" for r in cat.nlargest(5, "revenue").itertuples())
+        f["prod_top_items"] = ", ".join(f"{nm(r.category)} ({r.sold:,} items)" for r in cat.nlargest(5, "sold").itertuples())
+        sub = cat[cat["sold"] >= 100].dropna(subset=["rev"]).nlargest(3, "rev")
+        if len(sub):
+            f["prod_best_reviewed"] = ", ".join(f"{nm(r.category)} ({r.rev:.2f})" for r in sub.itertuples())
+        sellers = it.groupby("seller_id")["price"].sum().sort_values(ascending=False)
+        n = len(sellers)
+        cum = sellers.cumsum() / sellers.sum() * 100
+        idx = int(np.abs(np.arange(1, n + 1) / n * 100 - 20).argmin())     # same rule as the page's caption
+        f.update(dash_active_sellers=n, dash_top20_share=float(cum.values[idx]),
+                 dash_top1_share=sellers.iloc[0] / sellers.sum() * 100,
+                 dash_top_sellers=", ".join(f"{str(k)[:8]}… ({_money(v)})" for k, v in sellers.head(3).items()))
+
+    deliv = df[df["delivery_days"].notna()]
+    if len(deliv):
+        f.update(dash_avg_days=deliv["delivery_days"].mean(), dash_est_days=deliv["estimated_days"].mean())
+        f["dash_buffer_days"] = f["dash_est_days"] - f["dash_avg_days"]
+        dl = deliv[deliv["review_score"].notna()].copy()
+        if len(dl):
+            r = dl.assign(route=np.where(dl["same_state"] == 1, "same", "cross")).groupby("route")["delivery_days"].mean()
+            if {"same", "cross"} <= set(r.index):
+                f["dash_route_same_days"], f["dash_route_cross_days"] = r["same"], r["cross"]
+            dl["bucket"] = pd.cut(dl["delay_days"], bins=[-np.inf, -7, 0, 3, 7, np.inf],
+                                  labels=["early7", "ontime", "late13", "late47", "late7p"])
+            bk = dl.groupby("bucket", observed=True)["review_score"].apply(lambda x: x.astype(float).mean())
+            for k, v in bk.items():
+                f[f"bk_{k}"] = v
+
+    rv = df[df["review_score"].notna()]["review_score"].astype(float)
+    if len(rv):
+        f.update(rev_5_pct=(rv == 5).mean() * 100, rev_4_pct=(rv == 4).mean() * 100, rev_1_pct=(rv == 1).mean() * 100)
+
+    sh = orders["order_status"].value_counts(normalize=True) * 100     # the page's chart ignores the status filter
+    f["status_delivered_pct"] = sh.get("delivered", np.nan)
+    f["status_canceled_pct"] = sh.get("canceled", np.nan)
+    return _clean(f)
+
+
 # ----------------------------------------------------- saved-output facts (steps 01-03)
 def saved_output_facts(out: Path = OUT) -> dict:
     f = {}
@@ -276,6 +365,13 @@ def model_table_facts(path: Path = PROC / "model_table.csv") -> dict:
     if "15 days or less" in pr.index and "31-40" in pr.index:
         f.update(promise_short_rate=pr["15 days or less"], promise_long_rate=pr["31-40"])
     f["promise_small_share"] = (df.loc[df["is_late"] == 1, "delay_days"] <= 3).mean() * 100
+    try:
+        sel = d[d["hl"] == 1].groupby("seller_id").agg(late_handovers=("is_late", "size"))
+        sel = sel.join(df.groupby("seller_id").size().rename("orders"))
+        sel = sel[sel["orders"] >= 50].sort_values("late_handovers", ascending=False).head(10)
+        f["hl_top10_share"] = sel["late_handovers"].sum() / max(int(d["hl"].sum()), 1) * 100
+    except Exception:
+        pass
     return _clean(f)
 
 
@@ -298,7 +394,7 @@ def model_lift_facts(base: Path = BASE) -> dict:
 def build_facts(orders: pd.DataFrame, items: pd.DataFrame) -> dict:
     facts = {}
     for part in (delivery_facts(orders), repeat_facts(orders), low_review_facts(orders, items),
-                 freight_facts(orders, items), seller_facts(orders, items),
+                 freight_facts(orders, items), seller_facts(orders, items), dashboard_facts(orders, items),
                  saved_output_facts(), model_table_facts(), model_lift_facts()):
         facts.update(part)
     facts["_meta"] = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

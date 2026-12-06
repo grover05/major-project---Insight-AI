@@ -9,6 +9,8 @@ from investigation_template import (
 )
 
 st.set_page_config(page_title="Low Review Drivers | Insight AI", page_icon="⭐", layout="wide")
+from nav import render_nav
+render_nav(group_open=True)
 page_header(
     "Low-Review Drivers",
     "Customer satisfaction · Product, delivery and order characteristics",

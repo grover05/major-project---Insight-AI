@@ -1,5 +1,10 @@
-streamlit>=1.30
+streamlit>=1.36
 pandas>=2.0
 numpy
 plotly>=5.20
 pyarrow
+scikit-learn
+shap
+dowhy
+joblib
+matplotlib

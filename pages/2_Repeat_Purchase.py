@@ -8,6 +8,8 @@ from investigation_template import (
 )
 
 st.set_page_config(page_title="Repeat Purchase | Insight AI", page_icon="🔁", layout="wide")
+from nav import render_nav
+render_nav(group_open=True)
 page_header(
     "Repeat Purchase Investigation",
     "Customer retention · Purchase frequency · Repeat-customer segments",

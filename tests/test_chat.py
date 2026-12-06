@@ -14,8 +14,10 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from chat import facts as F                      # noqa: E402
+from synthetic import make_tables               # noqa: E402
 from chat.catalog import CATALOG                  # noqa: E402
 from chat.engine import ChatEngine                # noqa: E402
 
@@ -35,7 +37,7 @@ HELD_OUT = {  # question people might type -> entry id it should reach
     "which inputs matter most to the late prediction model": "model_drivers",
     "what proportion of shoppers purchase again": "repeat_rate",
     "do returning buyers spend more money": "repeat_value",
-    "how many 1 star reviews do we get": "low_review_rate",
+    "how many 1 star reviews do we get": {"low_review_rate", "review_distribution"},
     "which product types get the worst ratings": "low_review_drivers",
     "how much of the product price goes on shipping": "freight_burden",
     "which categories cost the most to ship": "freight_where",
@@ -43,6 +45,46 @@ HELD_OUT = {  # question people might type -> entry id it should reach
     "which vendors perform badly": "seller_overview",
     "can i rely on these findings": "limitations",
     "which dataset did you use": "about_data",
+    "what is the average revenue per customer": "dash_spend",
+    "how much is the typical basket worth": "dash_spend",
+    "how many shoppers have we got in total": "dash_totals",
+    "which states generate the highest sales": "top_states_revenue",
+    "what time of day do shoppers place orders": "when_buy",
+    "what was the strongest month for sales": "revenue_trend",
+    "which payment option do people choose most": "payment_methods",
+    "do buyers choose to pay in parts": "installments",
+    "which product types earn the most money": "top_categories_revenue",
+    "which merchants earn the most": "seller_top_revenue",
+    "is revenue dependent on a handful of sellers": "seller_concentration",
+    "do deliveries arrive sooner than the estimate": "delivery_time",
+    "what fraction of orders get cancelled": "order_status",
+    "what percentage of customers give top marks": "review_distribution",
+    "how do ratings drop as orders get later": "reviews_by_delay",
+}
+
+# A second set written AFTER the thresholds were tuned and never used for tuning: the honest number.
+# Values may be a set when more than one stored answer is a fair reply.
+FRESH = {
+    "percentage of orders that were delivered after the promised date": "late_rate",
+    "does shipping delay make customers rate us lower": "late_hurts_reviews",
+    "what drives late delivery": "late_causes",
+    "which customers come back more than once": "repeat_rate",
+    "what is the typical order value": "dash_spend",
+    "total sales revenue so far": "dash_totals",
+    "best selling product categories": {"top_categories_items", "top_categories_revenue"},
+    "how many sellers are active": {"seller_concentration", "seller_overview"},
+    "what are the main payment methods": "payment_methods",
+    "do people pay in installments": "installments",
+    "is the dataset reliable": {"limitations", "about_data"},
+    "how long does it take for a package to arrive": "delivery_time",
+    "percentage of cancelled orders": "order_status",
+    "share of five star ratings": "review_distribution",
+    "which months have delayed orders": "late_months",
+    "can we forecast which orders will be delayed": "predict_late",
+    "freight as a percentage of price": "freight_burden",
+    "highest rated categories": "best_reviewed_categories",
+    "when do most people shop": "when_buy",
+    "do a small number of sellers make most sales": "seller_concentration",
 }
 
 OFF_TOPIC = [
@@ -55,52 +97,23 @@ OFF_TOPIC = [
 ]
 
 
-def synthetic_data(n=6000, seed=0):
-    rng = np.random.default_rng(seed)
-    states = ["SP", "RJ", "MG", "BA", "RS", "PE", "CE", "PR"]
-    cats = ["toys", "furniture", "books", "health", "computers", "garden"]
-    oid = [f"o{i}" for i in range(n)]
-    purchase = pd.Timestamp("2017-01-01") + pd.to_timedelta(rng.integers(0, 600, n), unit="D")
-    late = (rng.random(n) < 0.09).astype(float)
-    review = np.where(late == 1, rng.choice([1, 2, 3, 4, 5], n, p=[.3, .2, .2, .15, .15]),
-                      rng.choice([1, 2, 3, 4, 5], n, p=[.04, .03, .1, .25, .58])).astype(float)
-    items_value = rng.gamma(3, 40, n) + 10
-    freight = items_value * rng.uniform(.03, .6, n)
-    orders = pd.DataFrame({
-        "order_id": oid, "order_status": "delivered",
-        "customer_unique_id": [f"c{i}" for i in rng.integers(0, int(n * .9), n)],
-        "customer_state": rng.choice(states, n), "purchase_date": purchase.normalize(),
-        "purchase_month": purchase.to_period("M").to_timestamp(),
-        "delivery_days": rng.uniform(3, 30, n), "is_late": late, "review_score": review,
-        "items_value": items_value, "freight_value": freight, "freight_ratio": freight / items_value,
-        "same_state": rng.integers(0, 2, n),
-    })
-    seller = rng.integers(0, 120, n)
-    items = pd.DataFrame({
-        "order_id": oid, "seller_id": [f"seller{s:04d}abcdef" for s in seller],
-        "seller_state": rng.choice(states, n), "category": rng.choice(cats, n),
-        "price": items_value, "freight_value": freight,
-    })
-    return orders, items
-
-
-def test_facts(repo_outputs=None):
-    o, i = synthetic_data()
+def _synthetic_facts():
+    o, i = make_tables()
     facts = {}
-    for part in (F.delivery_facts(o), F.repeat_facts(o), F.low_review_facts(o, i),
-                 F.freight_facts(o, i), F.seller_facts(o, i)):
+    for part in (F.delivery_facts(o), F.repeat_facts(o), F.low_review_facts(o, i), F.freight_facts(o, i),
+                 F.seller_facts(o, i), F.dashboard_facts(o, i)):
         facts.update(part)
-    facts.update(F.saved_output_facts(repo_outputs or F.OUT))
+    facts.update(F.saved_output_facts(F.OUT))
     return facts
 
 
 def _engine():
-    facts = test_facts()
+    facts = _synthetic_facts()
     # the Root Cause numbers come from data/processed/model_table.csv and models/*.joblib, which are not
     # available in this synthetic test, so inject placeholders ONLY so that every entry can be exercised
     facts.update(hl_rate_late=24.0, hl_rate_ok=6.5, hl_ratio=3.7, hl_orders=9000, hl_share_of_orders=9.5,
-                 hl_share_of_late=27.0, promise_short_rate=22.0, promise_long_rate=5.0, promise_small_share=48.0,
-                 lift10=40.0, lift20=59.0)
+                 hl_share_of_late=27.0, hl_top10_share=8.0, promise_short_rate=22.0, promise_long_rate=5.0,
+                 promise_small_share=48.0, lift10=40.0, lift20=59.0)
     return ChatEngine(facts)
 
 
@@ -117,28 +130,61 @@ def test_missing_fact_switches_entry_off():
     assert eng.answer_for("late_rate").kind == "unavailable"
 
 
-def test_held_out_questions():
+def _evaluate(eng, questions, label):
     """Three honest numbers: wrong direct answers (must be 0), direct-answer rate, and top-3 coverage
     (the right entry is at least offered). Wrong-but-confident answers are the failure that matters."""
-    eng = _engine()
     wrong_direct, not_offered, direct_ok = [], [], 0
-    for q, want in HELD_OUT.items():
+    for q, want in questions.items():
+        ok = want if isinstance(want, (set, frozenset)) else {want}
         r = eng.ask(q)
-        offered = [a[0] for a in r.alternatives] + ([r.entry["id"]] if r.entry else [])
-        if r.kind == "answer" and r.entry["id"] != want:
-            wrong_direct.append((q, want, r.entry["id"], round(r.score, 2)))
+        offered = {a[0] for a in r.alternatives} | ({r.entry["id"]} if r.entry else set())
+        if r.kind == "answer" and r.entry["id"] not in ok:
+            wrong_direct.append((q, sorted(ok), r.entry["id"], round(r.score, 2)))
         elif r.kind == "answer":
             direct_ok += 1
-        if want not in offered:
-            not_offered.append((q, want, [a[0] for a in r.alternatives]))
-    n = len(HELD_OUT)
-    print(f"  answered directly and correctly: {direct_ok}/{n}")
-    print(f"  right entry offered (answer or 'did you mean'): {n - len(not_offered)}/{n}")
-    print(f"  wrong direct answers: {len(wrong_direct)}")
+        if not (ok & offered):
+            not_offered.append((q, sorted(ok), sorted(offered)))
+    n = len(questions)
+    print(f"  [{label}] {n} questions: answered directly and correctly {direct_ok}, "
+          f"right entry offered {n - len(not_offered)}, wrong direct answers {len(wrong_direct)}")
     for w in wrong_direct + not_offered:
-        print("   ", w)
-    assert not wrong_direct, f"confident wrong answers: {wrong_direct}"
-    assert n - len(not_offered) >= 0.9 * n, f"right entry not offered: {not_offered}"
+        print("     ", w)
+    return wrong_direct, not_offered
+
+
+def test_held_out_questions():
+    eng = _engine()
+    wrong, missed = _evaluate(eng, HELD_OUT, "dev set")
+    assert not wrong, f"confident wrong answers: {wrong}"
+    assert len(HELD_OUT) - len(missed) >= 0.9 * len(HELD_OUT), f"right entry not offered: {missed}"
+
+
+def test_fresh_questions():
+    eng = _engine()
+    wrong, missed = _evaluate(eng, FRESH, "fresh set")
+    assert not wrong, f"confident wrong answers: {wrong}"
+    assert len(FRESH) - len(missed) >= 0.8 * len(FRESH), f"right entry not offered: {missed}"
+
+
+def test_topic_menu():
+    """Every available question can be reached from a topic button, and topics/sub-headings are well formed."""
+    from chat.catalog import TOPICS
+    eng = _engine()
+    names = [t["name"] for t in TOPICS]
+    menu = {m[0]: m[3] for m in eng.topic_menu()}
+    assert set(menu) <= set(names) and len(menu) >= 5, menu
+    reachable = set()
+    for t in menu:
+        groups = eng.topic_questions(t)
+        assert groups, t
+        for g, qs in groups:
+            assert g and qs, (t, g)
+            reachable.update(eid for eid, _ in qs)
+    assert reachable == {e["id"] for e in eng.active_entries()}, "some answers are not reachable from any topic"
+    for e in CATALOG:
+        assert e["topics"] and all(tp in names for tp, _ in e["topics"]), f"{e['id']}: bad topics"
+        assert len(e["questions"]) >= 4, f"{e['id']}: add more phrasings"
+    print("  topic menu:", {t: menu[t] for t in menu})
 
 
 def test_off_topic_is_refused():

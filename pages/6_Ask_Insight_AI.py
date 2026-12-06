@@ -1,7 +1,11 @@
-"""Step 4 - 'Ask Insight AI': a chat for non-technical users.
+"""Step 4 - 'Ask Insight AI': a guided help-desk style chat for non-technical users.
 
-Every reply is a stored answer from chat/catalog.py with numbers from outputs/chat_facts.json, shown
-together with the page it comes from. The chat cannot write free text, so it cannot hallucinate.
+Flow (buttons first, like a customer-support bot):
+    pick a topic  ->  pick a question  ->  read the answer  ->  more questions / back to topics / end chat
+There is also a box at the bottom to type a question in your own words.
+
+Every reply is a stored answer from chat/catalog.py with numbers from outputs/chat_facts.json, shown with the
+page it came from. The chat cannot write free text, so it cannot hallucinate.
 """
 import sys
 from pathlib import Path
@@ -10,12 +14,34 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from chat.engine import ChatEngine, log_unanswered
 from chat.facts import FACTS_PATH
 from chat.llm_router import make_router
+from nav import render_nav
 
 st.set_page_config(page_title="Ask Insight AI", page_icon="💬", layout="wide")
+render_nav()
+
+ACCENT = "#2E5BFF"
+st.markdown(f"""
+<style>
+/* option buttons inside the chat look like a support bot's quick replies */
+[data-testid="stChatMessage"] [data-testid="stBaseButton-secondary"], [data-testid="stChatMessage"] .stButton button {{
+    border: 1.5px solid {ACCENT}; color: {ACCENT}; background: #fff; border-radius: 10px;
+    padding: .45rem .9rem; justify-content: flex-start; font-weight: 500;
+}}
+[data-testid="stChatMessage"] [data-testid="stBaseButton-secondary"]:hover, [data-testid="stChatMessage"] .stButton button:hover {{
+    background: {ACCENT}; color: #fff; border-color: {ACCENT};
+}}
+[data-testid="stChatMessage"] [data-testid="stBaseButton-secondary"] p {{ text-align: left; }}
+/* the user's own picks sit on the right, like a chat */
+[data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) {{
+    flex-direction: row-reverse; text-align: right; background: #EEF2FF; border-radius: 14px;
+}}
+</style>
+""", unsafe_allow_html=True)
 
 
 @st.cache_resource(show_spinner=False)
@@ -28,59 +54,79 @@ def get_engine(facts_mtime: float) -> ChatEngine:
 
 engine = get_engine(FACTS_PATH.stat().st_mtime if FACTS_PATH.exists() else 0.0)
 
-st.title("Ask Insight AI")
-st.caption("Plain-language questions about deliveries, reviews, customers, freight and sellers. "
-           "Every answer is taken from the dashboard pages and shows where it came from.")
+st.title("💬 Ask Insight AI")
+st.caption("Pick a topic and a question. Every answer is taken from the dashboard pages and shows where it came from.")
 
 if not engine.facts:
     st.warning("The answers haven't been prepared yet. Run `python 04_build_chat_facts.py` "
                "(after the analysis scripts 01-03), then reload this page.")
     st.stop()
 
-st.session_state.setdefault("history", [])
+
+# ----------------------------------------------------------------------------- conversation state
+def _bot(kind, **kw):
+    st.session_state.msgs.append({"role": "bot", "kind": kind, **kw})
 
 
-# ----------------------------------------------------------------------------- actions
-def ask(question: str):
+def _user(text):
+    st.session_state.msgs.append({"role": "user", "text": text})
+
+
+def start():
+    st.session_state.msgs = []
+    _bot("menu")
+
+
+if "msgs" not in st.session_state or not st.session_state.msgs:
+    start()
+
+
+def on_topic(name):
+    _user(name)
+    _bot("topic", topic=name)
+
+
+def on_question(eid, title, topic):
+    _user(title)
+    _bot("answer", res=engine.answer_for(eid), topic=topic, typed=False)
+
+
+def on_menu():
+    _user("Back to topics")
+    _bot("menu")
+
+
+def on_end():
+    _user("End chat")
+    _bot("end")
+
+
+def on_typed(question):
+    _user(question)
     res = engine.ask(question)
-    if res.kind == "none":
-        log_unanswered(question, res.score)
-    st.session_state.history.append({"q": question, "res": res})
-
-
-def pick(entry_id: str, title: str):
-    st.session_state.history.append({"q": title, "res": engine.answer_for(entry_id)})
-
-
-def clear():
-    st.session_state.history = []
+    if res.kind == "answer":
+        _bot("answer", res=res, topic=engine.main_topic(res.entry), typed=True)
+    else:
+        if res.kind == "none":
+            log_unanswered(question, res.score)
+        _bot(res.kind, res=res)
 
 
 # ----------------------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("How this works")
-    st.write("This chat does not write its own answers. It matches your question to a question the "
-             "dashboard already answers and shows that answer with its numbers. If there is no good "
-             "match it says so instead of guessing.")
-    active = engine.active_entries()
-    st.caption(f"{len(active)} of {len(engine.catalog)} answers available.")
+    st.write("This chat does not write its own answers. Each question you pick has a stored answer built from the "
+             "dashboard pages, with its numbers and where it came from.")
+    n_active = len(engine.active_entries())
+    st.caption(f"{n_active} of {len(engine.catalog)} answers available.")
     meta = engine.facts.get("_meta", {})
     if meta:
         st.caption(f"Numbers prepared: {meta.get('generated_at', '')[:10]} · {meta.get('scope', '')}")
-    st.button("Clear conversation", on_click=clear, use_container_width=True)
-    with st.expander("Everything I can answer"):
-        by_page = {}
-        for e in active:
-            by_page.setdefault(e["page"], []).append(e)
-        for page, entries in by_page.items():
-            st.markdown(f"**{page}**")
-            for e in entries:
-                st.button(e["title"], key=f"all_{e['id']}", on_click=pick, args=(e["id"], e["title"]),
-                          use_container_width=True)
+    st.button("Start a new chat", on_click=start, use_container_width=True, key="side_restart")
 
 
 # ----------------------------------------------------------------------------- rendering
-def show_source(entry: dict):
+def show_source(entry):
     st.caption(f"Source: **{entry['page']}** page · {entry['section']}")
     st.caption(entry["scope"])
     if entry.get("caveat"):
@@ -95,46 +141,80 @@ def show_source(entry: dict):
             pass
 
 
-def show_choices(res, turn: int):
-    for eid, title, _ in res.alternatives:
-        st.button(title, key=f"alt_{turn}_{eid}", on_click=pick, args=(eid, title))
+def nav_buttons(i, topic=None):
+    """The three standard exits shown under every answer, like a support bot's quick replies."""
+    if topic:
+        st.button(f"More questions about {topic}", key=f"more_{i}", on_click=on_topic, args=(topic,))
+    st.button("Back to topics", key=f"menu_{i}", on_click=on_menu)
+    st.button("End chat", key=f"end_{i}", on_click=on_end)
 
 
-def show_result(res, turn: int):
-    if res.kind == "answer":
-        st.caption(f"Answering: *{res.entry['title']}*")
-        st.markdown(res.text.replace("$", "\\$"))
-        show_source(res.entry)
-        others = [a for a in res.alternatives if a[0] != res.entry["id"]][:2]
-        if others:
-            st.caption("Related questions:")
-            for eid, title, _ in others:
-                st.button(title, key=f"rel_{turn}_{eid}", on_click=pick, args=(eid, title))
-    elif res.kind == "unavailable":
-        st.warning(res.text)
-    else:  # "suggest" or "none"
-        st.markdown(res.text)
-        if res.alternatives:
-            show_choices(res, turn)
+def render_bot(m, i, is_last):
+    kind = m["kind"]
+    if kind == "menu":
+        st.markdown("Hi! I'm **Insight AI**. What would you like to know about?")
+        if is_last:
+            for name, icon, blurb, n in engine.topic_menu():
+                st.button(f"{icon} {name}", key=f"topic_{i}_{name}", on_click=on_topic, args=(name,), help=blurb)
+    elif kind == "topic":
+        topic = m["topic"]
+        blurb = next((b for nm, _, b, _ in engine.topic_menu() if nm == topic), "")
+        st.markdown(f"Here is what I can tell you about **{topic}** ({blurb}). Pick a question:")
+        if is_last:
+            for g, qs in engine.topic_questions(topic):
+                st.markdown(f"**{g}**")
+                for eid, title in qs:
+                    st.button(title, key=f"q_{i}_{eid}", on_click=on_question, args=(eid, title, topic))
+            st.button("Back to topics", key=f"menu_{i}", on_click=on_menu)
+            st.button("End chat", key=f"end_{i}", on_click=on_end)
+    elif kind == "answer":
+        res = m["res"]
+        if res.kind != "answer":
+            st.warning(res.text)
         else:
-            for eid, title in engine.suggestions(4):
-                st.button(title, key=f"sug_{turn}_{eid}", on_click=pick, args=(eid, title))
+            if m.get("typed"):
+                st.caption(f"Answering: *{res.entry['title']}*")
+            st.markdown(res.text.replace("$", "\\$"))
+            show_source(res.entry)
+        if is_last:
+            nav_buttons(i, m.get("topic"))
+    elif kind in ("suggest", "none"):
+        res = m["res"]
+        st.markdown(res.text)
+        if is_last:
+            if res.alternatives:
+                for eid, title, _ in res.alternatives:
+                    st.button(title, key=f"alt_{i}_{eid}", on_click=on_question,
+                              args=(eid, title, engine.main_topic(engine.by_id[eid])))
+            else:
+                for name, icon, _, _ in engine.topic_menu():
+                    st.button(f"{icon} {name}", key=f"nt_{i}_{name}", on_click=on_topic, args=(name,))
+            st.button("End chat", key=f"end_{i}", on_click=on_end)
+    elif kind == "end":
+        st.markdown("Thanks for chatting! You can open any dashboard page from the menu on the left, "
+                    "or start a new chat anytime.")
+        if is_last:
+            st.button("Start a new chat", key=f"restart_{i}", on_click=start)
 
 
-# ----------------------------------------------------------------------------- page body
-question = st.chat_input("Ask a question, e.g. why are deliveries late?")
-if question:
-    ask(question)
+msgs = st.session_state.msgs
+for i, m in enumerate(msgs):
+    if m["role"] == "user":
+        with st.chat_message("user", avatar="🙋"):
+            st.write(m["text"])
+    else:
+        with st.chat_message("assistant", avatar="🤖"):
+            render_bot(m, i, is_last=(i == len(msgs) - 1))
 
-if not st.session_state.history:
-    st.subheader("Try one of these")
-    chips = engine.suggestions(6)
-    cols = st.columns(2)
-    for n, (eid, title) in enumerate(chips):
-        cols[n % 2].button(title, key=f"chip_{eid}", on_click=pick, args=(eid, title), use_container_width=True)
+typed = st.chat_input("Or type your own question...")
+if typed:
+    on_typed(typed)
+    st.rerun()
 
-for turn, item in enumerate(st.session_state.history):
-    with st.chat_message("user"):
-        st.write(item["q"])
-    with st.chat_message("assistant"):
-        show_result(item["res"], turn)
+# keep the newest message in view (newer Streamlit versions already do this; this covers the older ones)
+if len(msgs) > 1:
+    components.html(
+        "<script>const d=window.parent.document;"
+        "const m=d.querySelector('[data-testid=\"stAppScrollToBottomContainer\"]')||d.querySelector('[data-testid=\"stMain\"]')"
+        "||d.querySelector('section.main');"
+        "if(m){m.scrollTo({top:m.scrollHeight,behavior:'smooth'});}</script>", height=0)

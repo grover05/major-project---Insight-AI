@@ -11,6 +11,8 @@ import streamlit as st
 from data_loader import load_data
 
 st.set_page_config(page_title="Olist E-Commerce Analytics", page_icon="🛒", layout="wide")
+from nav import render_nav
+render_nav()
 
 # Streamlit >=1.50 uses width="stretch"; older versions use use_container_width
 _v = tuple(int(x) for x in st.__version__.split(".")[:2])

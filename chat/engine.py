@@ -18,12 +18,12 @@ from pathlib import Path
 import numpy as np
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 
-from .catalog import CATALOG
+from .catalog import CATALOG, TOPICS
 from .facts import OUT, load_facts
 
-T_ANSWER = 0.40      # at or above this (and clearly ahead of the runner-up): answer directly
+T_ANSWER = 0.60      # direct answer only when very sure; the topic buttons are the main route, typing is the shortcut
 T_SUGGEST = 0.12     # between the two: ask "did you mean ...?" (generous: suggesting is harmless)
-MARGIN = 0.10        # how far ahead of the runner-up the best entry must be (a wrong direct answer is the worst failure)
+MARGIN = 0.15        # ...and clearly ahead of the runner-up (a wrong direct answer is the worst failure)
 UNANSWERED_LOG = OUT / "chat_unanswered.csv"
 
 _SYN = {  # tiny vocabulary bridge between everyday words and the words used on the pages (order matters)
@@ -146,6 +146,28 @@ class ChatEngine:
         except (KeyError, ValueError, IndexError):
             return Result("unavailable", entry=e, score=score, text="That answer is temporarily unavailable.")
         return Result("answer", entry=e, text=text, score=score, alternatives=alternatives or [])
+
+    # ------------------------------------------------------------ topic menu (button-driven chat)
+    def topic_menu(self) -> list:
+        """[(name, icon, blurb, number_of_available_questions)] for topics that have at least one answer."""
+        out = []
+        for t in TOPICS:
+            n = sum(any(tp == t["name"] for tp, _ in e["topics"]) for e in self.active_entries())
+            if n:
+                out.append((t["name"], t["icon"], t["blurb"], n))
+        return out
+
+    def topic_questions(self, topic: str) -> list:
+        """[(sub_heading, [(entry_id, title), ...])] for one topic, in catalog order."""
+        groups = {}
+        for e in self.active_entries():
+            for tp, grp in e["topics"]:
+                if tp == topic:
+                    groups.setdefault(grp, []).append((e["id"], e["title"]))
+        return list(groups.items())
+
+    def main_topic(self, entry: dict) -> str:
+        return entry["topics"][0][0]
 
     def suggestions(self, n: int = 6) -> list:
         """Questions to show as chips (first n active entries, in catalog order)."""
